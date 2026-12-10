@@ -1,2 +1,4 @@
-django
-requests
+Django==6.1.4
+requests>=2.32
+gunicorn>=23.0
+whitenoise>=6.9

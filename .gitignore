@@ -19,3 +19,7 @@ __pycache__/
 # Local archives and env files
 *.zip
 .env
+
+# Render build output
+backend/staticfiles/
+.node/
