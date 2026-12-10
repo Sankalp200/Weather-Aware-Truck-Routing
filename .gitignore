@@ -1,0 +1,21 @@
+# Holds your GitHub token: never commit it
+push.sh
+
+# Libraries (reinstalled by run.sh)
+frontend/node_modules/
+backend/venv/
+
+# Build output
+frontend/dist/
+
+# Local database (recreated by migrate)
+backend/db.sqlite3
+
+# Python and OS junk
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local archives and env files
+*.zip
+.env
