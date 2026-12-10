@@ -112,7 +112,9 @@ def fetch_weather(points):
         )
         data = r.json()
         if r.status_code == 429:
-            raise ValueError("Weather service limit reached (free plan allows about 600 places a minute). "
+            reason = data.get("reason", "") if isinstance(data, dict) else ""
+            print(f"Open-Meteo 429 for {len(chunk)} places: {reason}", flush=True)
+            raise ValueError("Weather service limit reached (" + (reason or "too many requests") + "). "
                              "Please wait a minute and try again.")
         if isinstance(data, dict) and data.get("error"):
             raise ValueError("Weather service error: " + str(data.get("reason", "unknown")))
