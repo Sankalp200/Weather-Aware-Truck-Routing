@@ -9,14 +9,24 @@ HOURS = 49  # heatmap / slider covers 0-48 hours after departure
 GRID = 24  # heatmap grid is GRID x GRID cells over the trip area
 
 
+def get_json(service, url, **kwargs):
+    """GET a JSON reply; if the service sends anything else, say which service failed."""
+    r = requests.get(url, **kwargs)
+    try:
+        return r.json()
+    except ValueError:
+        print(f"{service} sent non-JSON (HTTP {r.status_code}): {r.text[:300]!r}", flush=True)
+        raise ValueError(f"{service} is not responding properly (HTTP {r.status_code}). Please try again in a minute.")
+
+
 def geocode(place):
-    r = requests.get(
+    data = get_json(
+        "The place search service (Nominatim)",
         "https://nominatim.openstreetmap.org/search",
         params={"q": place, "format": "json", "limit": 1},
         headers=HEADERS,
         timeout=20,
     )
-    data = r.json()
     if not data:
         raise ValueError("Place not found: " + place)
     return float(data[0]["lat"]), float(data[0]["lon"])
@@ -27,8 +37,8 @@ def osrm(points):
     params = {"overview": "full", "geometries": "geojson"}
     if len(points) == 2:
         params["alternatives"] = "3"
-    r = requests.get("https://router.project-osrm.org/route/v1/driving/" + coords, params=params, timeout=30)
-    data = r.json()
+    data = get_json("The routing service (OSRM)", "https://router.project-osrm.org/route/v1/driving/" + coords,
+                    params=params, headers=HEADERS, timeout=30)
     if data.get("code") != "Ok":
         return []
     routes = []
