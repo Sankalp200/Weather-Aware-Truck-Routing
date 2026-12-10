@@ -20,6 +20,7 @@ Open http://localhost:5173. The backend must be running on port 8000, or run [`.
 | [`src/PlanRoute.jsx`](src/PlanRoute.jsx) | Plan a route screen |
 | [`src/RouteMap.jsx`](src/RouteMap.jsx) | The map: heatmap, routes, checkpoints, trucks |
 | [`src/RecentSearches.jsx`](src/RecentSearches.jsx) | Recent searches screen |
+| [`src/weather.js`](src/weather.js) | Gets the hourly forecast from Open-Meteo |
 | [`src/utils.js`](src/utils.js) | Risk colors, time formats, truck position |
 | [`src/icons.jsx`](src/icons.jsx) | Icons and the truck marker |
 | [`src/App.css`](src/App.css) | All styles |
@@ -33,6 +34,13 @@ Open http://localhost:5173. The backend must be running on port 8000, or run [`.
 - **Map** – routes, a weather heatmap, and checkpoint dots colored by the risk when the truck arrives
 - **Time slider** – moves 0–48 hours ahead; the heatmap changes and a truck moves along each route
 - **Tabs** – Checkpoints table, Compare routes, Risk timeline
+
+## How a search runs
+1. `GET /api/prepare/` – the backend finds routes, checkpoints and heatmap squares
+2. The browser gets the weather for those places from Open-Meteo (kept for 30 minutes)
+3. `POST /api/score/` – the backend scores the routes and saves the search
+
+The browser gets the weather itself, so each user has their own Open-Meteo limit.
 
 ## Recent searches
 

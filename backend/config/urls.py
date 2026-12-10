@@ -1,7 +1,8 @@
 from django.urls import path
-from api.views import plan, searches
+from api.views import prepare, score, searches
 
 urlpatterns = [
-    path("api/plan/", plan),
+    path("api/prepare/", prepare),
+    path("api/score/", score),
     path("api/searches/", searches),
 ]

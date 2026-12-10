@@ -151,3 +151,6 @@ MAILERS = {
 }
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+# The browser posts the trip with its weather to /api/score/ (usually under 2 MB).
+DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024

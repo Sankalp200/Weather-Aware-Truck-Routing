@@ -1,5 +1,4 @@
 import math
-import time
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -85,54 +84,19 @@ def make_checkpoints(route, step, depart):
     return points
 
 
-# Forecasts already fetched, kept for 30 minutes: {(lat, lon): (time fetched, hourly data)}.
-# Repeat searches then cost no Open-Meteo calls (free plan: about 600 locations a minute).
-WEATHER_CACHE = {}
-CACHE_SECONDS = 30 * 60
-
-
-def fetch_weather(points):
-    keys = [(round(p[0], 3), round(p[1], 3)) for p in points]
-    now = time.time()
-    missing = list(dict.fromkeys(k for k in keys if k not in WEATHER_CACHE or now - WEATHER_CACHE[k][0] > CACHE_SECONDS))
-    for i in range(0, len(missing), 100):
-        chunk = missing[i:i + 100]
-        r = requests.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": ",".join(str(k[0]) for k in chunk),
-                "longitude": ",".join(str(k[1]) for k in chunk),
-                "hourly": "wind_speed_10m,rain,snowfall",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "timezone": "GMT",
-                "forecast_days": 7,
-            },
-            timeout=60,
-        )
-        data = r.json()
-        if r.status_code == 429:
-            reason = data.get("reason", "") if isinstance(data, dict) else ""
-            print(f"Open-Meteo 429 for {len(chunk)} places: {reason}", flush=True)
-            raise ValueError("Weather service limit reached (" + (reason or "too many requests") + "). "
-                             "Please wait a minute and try again.")
-        if isinstance(data, dict) and data.get("error"):
-            raise ValueError("Weather service error: " + str(data.get("reason", "unknown")))
-        if isinstance(data, dict):
-            data = [data]
-        for k, d in zip(chunk, data):
-            WEATHER_CACHE[k] = (now, d["hourly"])
-    return [WEATHER_CACHE[k][1] for k in keys]
-
-
 def weather_at(hourly, when):
-    start = datetime.fromisoformat(hourly["time"][0]).replace(tzinfo=timezone.utc)
+    """Weather for the forecast hour that contains `when`.
+
+    `hourly` is one place's forecast as the browser sends it:
+    {"start": "YYYY-MM-DDTHH:MM" (UTC), "wind": [...], "rain": [...], "snow": [...]}, one value per hour.
+    """
+    start = datetime.fromisoformat(hourly["start"]).replace(tzinfo=timezone.utc)
     idx = int((when - start).total_seconds() // 3600)
-    idx = max(0, min(idx, len(hourly["time"]) - 1))
+    idx = max(0, min(idx, len(hourly["wind"]) - 1))
     return {
-        "wind": hourly["wind_speed_10m"][idx] or 0,
+        "wind": hourly["wind"][idx] or 0,
         "rain": hourly["rain"][idx] or 0,
-        "snow": hourly["snowfall"][idx] or 0,
+        "snow": hourly["snow"][idx] or 0,
     }
 
 
@@ -235,42 +199,88 @@ def find_cell(cells, lat, lon):
     return None
 
 
-def plan_trip(origin, destination, depart, load, step):
+def weather_window(depart, routes):
+    """First forecast hour (UTC) and number of hours the scoring needs."""
+    start = depart.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    longest = max(r["hours"] for r in routes)
+    return start, max(HOURS, math.ceil(longest) + 2)
+
+
+def prepare_trip(origin, destination, depart, load, step):
+    """Step 1: places, routes, checkpoints and heatmap squares.
+
+    Returns the trip plus the list of places the browser must get the weather for:
+    first every checkpoint (route by route), then the heatmap squares with no checkpoint.
+    """
     a = geocode(origin)
     b = geocode(destination)
     routes = get_routes(a, b)
     if not routes:
         raise ValueError("No route found between these places")
 
-    all_checkpoints = [make_checkpoints(r, step, depart) for r in routes]
+    for r in routes:
+        r["checkpoints"] = make_checkpoints(r, step, depart)
+        for c in r["checkpoints"]:
+            c["eta"] = c["eta"].isoformat()
     cells = corridor_grid(routes)
+    open_cells = open_cells_of(cells, routes)
 
-    # A cell that a route passes through is coloured from the checkpoints inside it
-    # (worst one each hour), so the heatmap always agrees with the checkpoint dots.
-    # Those cells need no weather of their own, which saves Open-Meteo calls.
-    for cps in all_checkpoints:
-        for c in cps:
+    points = [[c["lat"], c["lon"]] for r in routes for c in r["checkpoints"]]
+    points += [[c["lat"], c["lon"]] for c in open_cells]
+    start, hours = weather_window(depart, routes)
+    return {
+        "trip": {
+            "origin": origin,
+            "destination": destination,
+            "depart": depart.isoformat(),
+            "load": load,
+            "step": step,
+            "routes": routes,
+            "cells": cells,
+        },
+        "points": points,
+        "weather_from": start.strftime("%Y-%m-%dT%H:%M"),
+        "weather_hours": hours,
+    }
+
+
+def open_cells_of(cells, routes):
+    """Squares with no checkpoint inside. Squares that a route passes through are
+    coloured from their checkpoints instead (worst one each hour), so the heatmap
+    always agrees with the checkpoint dots, and they need no weather of their own."""
+    taken = set()
+    for r in routes:
+        for c in r["checkpoints"]:
             cell = find_cell(cells, c["lat"], c["lon"])
             if cell:
-                cell.setdefault("cps", []).append(c)
-    open_cells = [cell for cell in cells if "cps" not in cell]
+                taken.add(id(cell))
+    return [cell for cell in cells if id(cell) not in taken]
 
-    points = [(c["lat"], c["lon"]) for cps in all_checkpoints for c in cps]
-    points += [(c["lat"], c["lon"]) for c in open_cells]
-    weather = fetch_weather(points)
+
+def score_trip(trip, weather):
+    """Step 2: risk levels, route summaries, heatmap and ranking.
+
+    `weather` holds one forecast per place, in the order prepare_trip listed them.
+    """
+    depart = datetime.fromisoformat(trip["depart"])
+    load = float(trip["load"])
+    routes = trip["routes"]
+    cells = trip["cells"]
+    open_cells = open_cells_of(cells, routes)
+    if len(weather) != sum(len(r["checkpoints"]) for r in routes) + len(open_cells):
+        raise ValueError("Weather data does not match the trip. Please search again.")
 
     k = 0
     result_routes = []
     for idx, route in enumerate(routes):
-        cps = all_checkpoints[idx]
+        cps = route["checkpoints"]
         for c in cps:
-            w = weather_at(weather[k], c["eta"])
+            w = weather_at(weather[k], datetime.fromisoformat(c["eta"]))
             c["levels"] = hourly_levels(weather[k], depart, load)
             k += 1
             c.update(w)
             c["level"] = risk_level(w, load)
             c["risk"] = LEVELS[c["level"]]
-            c["eta"] = c["eta"].isoformat()
         result_routes.append({
             "id": idx,
             "name": "Route " + "ABC"[idx],
@@ -283,9 +293,10 @@ def plan_trip(origin, destination, depart, load, step):
         cell["levels"] = hourly_levels(weather[k], depart, load)
         k += 1
     for cell in cells:
-        cps = cell.pop("cps", None)
-        if cps:
-            cell["levels"] = [max(c["levels"][h] for c in cps) for h in range(HOURS)]
+        if "levels" not in cell:
+            inside = [c for r in result_routes for c in r["checkpoints"]
+                      if find_cell([cell], c["lat"], c["lon"])]
+            cell["levels"] = [max(c["levels"][h] for c in inside) for h in range(HOURS)]
 
     ranked = sorted(result_routes, key=lambda r: (
         r["summary"]["no_travel_miles"],

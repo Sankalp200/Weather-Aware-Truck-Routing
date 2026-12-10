@@ -3,6 +3,7 @@ import PlanRoute from "./PlanRoute";
 import RecentSearches from "./RecentSearches";
 import { ClockIcon, RouteIcon, TruckIcon } from "./icons";
 import { nowLocal, toLocalInput } from "./utils";
+import { fetchWeather } from "./weather";
 
 const DEFAULT_FORM = {
   origin: "Denver, CO",
@@ -49,7 +50,36 @@ export default function App() {
       step: values.step,
     });
     try {
-      const res = await fetch("/api/plan/?" + params);
+      // 1. Server: places, routes, checkpoints, heatmap squares.
+      let res;
+      try {
+        res = await fetch("/api/prepare/?" + params);
+      } catch {
+        setError("Could not reach the server. Is the backend running on port 8000?");
+        return;
+      }
+      const prep = await res.json();
+      if (prep.error) {
+        setError(prep.error);
+        return;
+      }
+
+      // 2. Browser: hourly forecast for every checkpoint and square.
+      let weather;
+      try {
+        weather = await fetchWeather(prep.points, prep.weather_from, prep.weather_hours);
+      } catch (e) {
+        setError(e.message.startsWith("Weather") ? e.message + " Please try again in a minute."
+          : "Could not reach the weather service. Check your internet connection.");
+        return;
+      }
+
+      // 3. Server: risk levels, ranking, heatmap; saves the search.
+      res = await fetch("/api/score/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trip: prep.trip, weather }),
+      });
       const json = await res.json();
       if (json.error) {
         setError(json.error);
@@ -60,7 +90,7 @@ export default function App() {
       setHour(0);
       loadSearches();
     } catch {
-      setError("Could not reach the server. Is the backend running on port 8000?");
+      setError("Something went wrong. Please try again.");
     } finally {
       setLoading(false);
     }

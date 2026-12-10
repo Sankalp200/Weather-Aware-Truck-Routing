@@ -58,37 +58,44 @@ Built with **React + Leaflet** (frontend) and **Django** (backend). It uses only
 
 ```
 ┌──────────────────────────── Browser ────────────────────────────┐
-│  React app (Vite dev server, port 5173)                          │
+│  React app                                                       │
 │    App.jsx ─┬─ PlanRoute.jsx ── RouteMap.jsx (Leaflet)           │
 │             └─ RecentSearches.jsx                                │
-└───────────────────────────────┬──────────────────────────────────┘
-                                │  /api/*  (Vite proxy)
+│    weather.js ─────────────────────────────────────────────────────────► Open-Meteo
+└───────────────────────────────┬──────────────────────────────────┘    (hourly wind,
+                                │  /api/*                                rain, snow)
 ┌───────────────────────────────▼──────────────────────────────────┐
-│  Django API (port 8000)                                          │
-│    views.py   GET /api/plan/      → plan_trip() → save Search    │
-│               GET /api/searches/  → latest 50 searches           │
-│    logic.py   geocode → routes → checkpoints → weather → risk    │
+│  Django API                                                      │
+│    views.py   GET  /api/prepare/   → prepare_trip()              │
+│               POST /api/score/     → score_trip() → save Search  │
+│               GET  /api/searches/  → latest 50 searches          │
+│    logic.py   places → routes → checkpoints → risk → ranking     │
 │    models.py  Search  ──►  SQLite (db.sqlite3)                   │
-└──────┬──────────────────────┬──────────────────────┬─────────────┘
-       ▼                      ▼                      ▼
-   Nominatim               OSRM                 Open-Meteo
- (place → lat/lon)    (driving routes)    (hourly wind, rain, snow)
+└──────┬──────────────────────┬────────────────────────────────────┘
+       ▼                      ▼
+   Nominatim               OSRM
+ (place → lat/lon)    (driving routes)
 ```
+
+The browser gets the weather itself, not the server. Open-Meteo's free limit is counted per internet address, and hosting platforms share one address between many apps, so a server would soon hit the limit. From the browser, every user has their own limit.
+
+In development, Vite (port 5173) forwards `/api` calls to Django (port 8000). In production, Django serves the built React app and the API from one address.
 
 ### Request flow for one search
 
 1. The user fills in the trip form and presses **Find routes**.
-2. The frontend calls `GET /api/plan/` with origin, destination, departure, load and checkpoint spacing.
-3. The backend:
+2. **Prepare** – the frontend calls `GET /api/prepare/` with origin, destination, departure, load and checkpoint spacing. The backend:
    1. turns both places into coordinates (Nominatim)
    2. gets up to 3 routes (OSRM); if fewer come back, adds routes through a point beside the midpoint
    3. places checkpoints along each route and works out when the truck reaches each one
    4. builds a heatmap grid around the routes
-   5. fetches the hourly forecast for all checkpoints and grid squares (Open-Meteo, cached for 30 minutes)
-   6. sets a risk level for each checkpoint at its arrival hour, and for each square for hours 0–48
-   7. adds up miles at each risk level and ranks the routes
-   8. saves a short summary of the search in the database
-4. The frontend draws the result. The slider and play button reuse this one response, so no further requests are needed.
+   5. replies with the trip and the list of places that need weather (about 400)
+3. **Weather** – the browser gets the hourly forecast for those places from Open-Meteo, 100 places per request, and keeps it for 30 minutes so a repeat search needs no new requests.
+4. **Score** – the browser posts the trip and the weather to `POST /api/score/`. The backend:
+   1. sets a risk level for each checkpoint at its arrival hour, and for each square for hours 0–48
+   2. adds up miles at each risk level and ranks the routes
+   3. saves a short summary of the search in the database
+5. The frontend draws the result. The slider and play button reuse this one response, so no further requests are needed.
 
 ## Folder structure
 
@@ -103,7 +110,7 @@ Built with **React + Leaflet** (frontend) and **Django** (backend). It uses only
 │   ├── requirements.txt       django, requests
 │   ├── config/                Django project
 │   │   ├── settings.py
-│   │   └── urls.py            /api/plan/ and /api/searches/
+│   │   └── urls.py            /api/prepare/, /api/score/, /api/searches/
 │   └── api/                   The app's code
 │       ├── logic.py           Routing, weather, risk and ranking
 │       ├── views.py           API endpoints
@@ -122,6 +129,7 @@ Built with **React + Leaflet** (frontend) and **Django** (backend). It uses only
         ├── RouteMap.jsx       Map: heatmap, routes, checkpoints, trucks
         ├── RecentSearches.jsx Recent searches screen
         ├── utils.js           Colors, time formats, truck position
+        ├── weather.js         Gets the forecast from Open-Meteo
         ├── icons.jsx          Icons and the truck marker
         └── App.css            All styles
 ```
@@ -179,9 +187,11 @@ Open **http://localhost:5173**.
 
 ## API reference
 
-### `GET /api/plan/`
+A search takes two calls, with the browser getting the weather in between.
 
-Plans a trip and saves it to recent searches.
+### `GET /api/prepare/`
+
+Finds the routes and checkpoints, and lists the places that need weather.
 
 | Parameter | Required | Default | Description |
 |---|---|---|---|
@@ -194,8 +204,34 @@ Plans a trip and saves it to recent searches.
 Example:
 
 ```bash
-curl "http://localhost:8000/api/plan/?origin=Denver,CO&destination=Salt%20Lake%20City,UT&load=35000&step=25"
+curl "http://localhost:8000/api/prepare/?origin=Denver,CO&destination=Salt%20Lake%20City,UT&load=35000&step=25"
 ```
+
+Response fields:
+
+| Field | Description |
+|---|---|
+| `trip` | The inputs, the routes with their checkpoints and arrival times, and the heatmap squares. Send it back unchanged to `/api/score/` |
+| `points` | `[lat, lon]` of every place that needs weather: all checkpoints, then the heatmap squares with no checkpoint |
+| `weather_from` | First forecast hour needed (UTC), e.g. `2026-12-10T17:00` |
+| `weather_hours` | Number of hours needed (at least 49) |
+
+### `POST /api/score/`
+
+Scores the trip with the weather and saves it to recent searches.
+
+Request body (JSON):
+
+```json
+{
+  "trip": { "...": "the trip from /api/prepare/" },
+  "weather": [
+    { "start": "2026-12-10T17:00", "wind": [12.1, 13.4], "rain": [0, 0.02], "snow": [0, 0] }
+  ]
+}
+```
+
+`weather` has one entry per place in `points`, in the same order. Each holds hourly values from `start`: wind in mph, rain and snow in inches per hour.
 
 Response fields:
 
@@ -281,7 +317,8 @@ Safety always comes first. Drive time only decides between routes that are equal
 
 ## Limits and known issues
 
-- **Weather rate limit:** Open-Meteo's free plan allows about 600 places a minute. One search uses about 400, so two *different* trips within a minute may be refused. The app then asks you to wait a minute. Repeating a search reuses cached weather for 30 minutes.
+- **Weather rate limit:** the browser fetches the weather, so the limit applies to each user's own internet address. Open-Meteo's free plan allows about 600 places a minute, and one search uses about 400, so two *different* trips within a minute may be refused. The app then asks you to try again in a minute. Repeating a search reuses the weather for 30 minutes.
+- **Trusting the weather data:** the server scores whatever weather the browser sends. A user could send made-up weather, but it would only change their own result.
 - **Search time:** a new search takes about 10–25 seconds because it calls three outside services.
 - **Forecast range:** the heatmap covers 48 hours, and forecasts reach 7 days ahead.
 - **Public servers:** Nominatim and OSRM are free public servers with fair-use limits. They are fine for development and demos, not for heavy production use.

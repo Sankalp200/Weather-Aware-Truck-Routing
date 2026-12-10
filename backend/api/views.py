@@ -1,12 +1,16 @@
+import json
 from datetime import datetime, timezone
 
 from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 
-from .logic import plan_trip
+from .logic import prepare_trip, score_trip
 from .models import Search
 
 
-def plan(request):
+def prepare(request):
+    """Step 1: routes, checkpoints, heatmap squares and the places that need weather."""
     try:
         origin = request.GET["origin"]
         destination = request.GET["destination"]
@@ -19,18 +23,30 @@ def plan(request):
             depart = datetime.now(timezone.utc)
         if step not in [10, 25, 50]:
             step = 25
-        result = plan_trip(origin, destination, depart, load, step)
+        return JsonResponse(prepare_trip(origin, destination, depart, load, step))
     except Exception as e:
         return JsonResponse({"error": str(e)}, status=400)
+
+
+@csrf_exempt  # no login or cookies; the browser posts the weather it fetched
+@require_POST
+def score(request):
+    """Step 2: the browser sends the trip back with the weather; returns the scored routes."""
+    try:
+        body = json.loads(request.body)
+        trip = body["trip"]
+        result = score_trip(trip, body["weather"])
+    except Exception as e:
+        return JsonResponse({"error": "Could not score the trip: " + str(e)}, status=400)
 
     best = result["routes"][result["best"]]
     s = best["summary"]
     search = Search.objects.create(
-        origin=origin,
-        destination=destination,
-        depart=depart,
-        load=load,
-        step=step,
+        origin=trip["origin"],
+        destination=trip["destination"],
+        depart=datetime.fromisoformat(trip["depart"]),
+        load=float(trip["load"]),
+        step=int(trip["step"]),
         summary={
             "routes": len(result["routes"]),
             "best": best["name"],
