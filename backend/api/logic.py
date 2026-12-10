@@ -216,14 +216,17 @@ def weather_window(depart, routes):
     return start, max(HOURS, math.ceil(longest) + 2)
 
 
-def prepare_trip(origin, destination, depart, load, step):
+def prepare_trip(origin, destination, depart, load, step, a=None, b=None):
     """Step 1: places, routes, checkpoints and heatmap squares.
+
+    `a` and `b` are the (lat, lon) of origin and destination. The browser looks them up
+    and sends them; if missing, the names are looked up here (for curl and local use).
 
     Returns the trip plus the list of places the browser must get the weather for:
     first every checkpoint (route by route), then the heatmap squares with no checkpoint.
     """
-    a = geocode(origin)
-    b = geocode(destination)
+    a = a or geocode(origin)
+    b = b or geocode(destination)
     routes = get_routes(a, b)
     if not routes:
         raise ValueError("No route found between these places")

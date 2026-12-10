@@ -4,6 +4,7 @@ import RecentSearches from "./RecentSearches";
 import { ClockIcon, RouteIcon, TruckIcon } from "./icons";
 import { nowLocal, toLocalInput } from "./utils";
 import { fetchWeather } from "./weather";
+import { geocode } from "./places";
 
 const DEFAULT_FORM = {
   origin: "Denver, CO",
@@ -50,7 +51,18 @@ export default function App() {
       step: values.step,
     });
     try {
-      // 1. Server: places, routes, checkpoints, heatmap squares.
+      // 1. Browser: look up both places.
+      let from, to;
+      try {
+        [from, to] = await Promise.all([geocode(values.origin), geocode(values.destination)]);
+      } catch (e) {
+        setError(e.message);
+        return;
+      }
+      params.set("from", from.join(","));
+      params.set("to", to.join(","));
+
+      // 2. Server: routes, checkpoints, heatmap squares.
       let res;
       try {
         res = await fetch("/api/prepare/?" + params);
@@ -64,7 +76,7 @@ export default function App() {
         return;
       }
 
-      // 2. Browser: hourly forecast for every checkpoint and square.
+      // 3. Browser: hourly forecast for every checkpoint and square.
       let weather;
       try {
         weather = await fetchWeather(prep.points, prep.weather_from, prep.weather_hours);
@@ -74,7 +86,7 @@ export default function App() {
         return;
       }
 
-      // 3. Server: risk levels, ranking, heatmap; saves the search.
+      // 4. Server: risk levels, ranking, heatmap; saves the search.
       res = await fetch("/api/score/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -9,6 +9,15 @@ from .logic import prepare_trip, score_trip
 from .models import Search
 
 
+def parse_point(text):
+    if not text:
+        return None
+    lat, lon = (float(x) for x in text.split(","))
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError("Invalid coordinates")
+    return lat, lon
+
+
 def prepare(request):
     """Step 1: routes, checkpoints, heatmap squares and the places that need weather."""
     try:
@@ -23,7 +32,10 @@ def prepare(request):
             depart = datetime.now(timezone.utc)
         if step not in [10, 25, 50]:
             step = 25
-        return JsonResponse(prepare_trip(origin, destination, depart, load, step))
+        # Coordinates looked up by the browser ("lat,lon"); optional.
+        a = parse_point(request.GET.get("from"))
+        b = parse_point(request.GET.get("to"))
+        return JsonResponse(prepare_trip(origin, destination, depart, load, step, a, b))
     except Exception as e:
         return JsonResponse({"error": str(e)}, status=400)
 
