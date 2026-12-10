@@ -81,8 +81,13 @@ export default function App() {
       try {
         weather = await fetchWeather(prep.points, prep.weather_from, prep.weather_hours);
       } catch (e) {
-        setError(e.message.startsWith("Weather") ? e.message + " Please try again in a minute."
-          : "Could not reach the weather service. Check your internet connection.");
+        if (!e.message.startsWith("Weather")) {
+          setError("Could not reach the weather service. Check your internet connection.");
+        } else if (/daily/i.test(e.message)) {
+          setError("Daily weather limit reached for your internet connection (Open-Meteo free plan). Please try again tomorrow.");
+        } else {
+          setError(e.message + " Please try again in a minute.");
+        }
         return;
       }
 
